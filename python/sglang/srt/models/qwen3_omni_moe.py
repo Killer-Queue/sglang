@@ -466,24 +466,16 @@ class Qwen3OmniMoeThinkerForConditionalGeneration(Qwen3VLMoeForConditionalGenera
     def get_audio_feature(self, items: List[MultimodalDataItem]):
         device = next(self.audio_tower.parameters()).device
         dtype = self.audio_tower.dtype
-        # Audio items in a single batch can have different lengths, so their
-        # masks and features cannot be concatenated first: torch.cat(..., dim=0)
-        # requires every other dimension to match, which fails as soon as two
-        # audios of different durations are batched together. Crop each item to
-        # its valid frames first, then concatenate along the time axis.
+        # Padding is local to each item, but an item can contain several clips.
         valid_features = []
         audio_feature_lengths = []
         for item in items:
-            mask = item.feature_attention_mask.reshape(-1).to(device).bool()
-            feat = item.feature.to(device=device, dtype=dtype)
-            feat = feat.permute(0, 2, 1).reshape(-1, feat.shape[1])
-            feat = feat[mask]
-            valid_features.append(feat)
-            audio_feature_lengths.append(feat.shape[0])
-        input_features = torch.cat(valid_features, dim=0).permute(1, 0).contiguous()
-        feature_lens = torch.tensor(
-            audio_feature_lengths, device=device, dtype=torch.long
-        )
+            mask = item.feature_attention_mask.to(device=device, dtype=torch.bool)
+            features = item.feature.to(device=device, dtype=dtype)
+            valid_features.append(features.transpose(1, 2)[mask])
+            audio_feature_lengths.append(mask.sum(dim=1, dtype=torch.long))
+        input_features = torch.cat(valid_features, dim=0).T.contiguous()
+        feature_lens = torch.cat(audio_feature_lengths)
         audio_outputs = self.audio_tower(
             input_features,
             feature_lens=feature_lens,
